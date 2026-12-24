@@ -1,0 +1,258 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#14122b">
+<title>Buzzer!</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+body{background:radial-gradient(circle at 50% 30%,#1d4e8f,#07152e 75%);height:100vh;height:100dvh;overflow:hidden;
+ padding:calc(4px + env(safe-area-inset-top)) 8px calc(4px + env(safe-area-inset-bottom));display:flex;flex-direction:column}
+.tinsel{width:100%;height:46px;flex:none;position:relative;z-index:1;pointer-events:none}
+#grid{flex:1;min-height:0;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));grid-template-rows:repeat(3,minmax(0,1fr));gap:6px;position:relative;z-index:1}
+.pick{background:none;border:0;cursor:pointer;touch-action:none;min-width:0;min-height:0;overflow:visible}
+.pick svg{width:100%;height:100%;overflow:visible;pointer-events:none;animation:pulse 1.2s ease-in-out infinite;filter:drop-shadow(0 0 8px var(--c))}
+.pick.down svg{animation:none;transform:scale(.82);filter:brightness(1.4) drop-shadow(0 0 24px #fff)}
+#grid.locked .pick svg{animation:none;opacity:.22;filter:grayscale(.6)}
+#grid.locked .pick.winner svg{opacity:1;filter:drop-shadow(0 0 26px #fff);animation:pulse .4s ease-in-out infinite}
+#reset{flex:none;align-self:center;width:66px;height:66px;margin:2px 0;border-radius:50%;border:4px solid #fff;background:#1f9d46;color:#fff;font:700 2.4rem/1 system-ui,sans-serif;cursor:pointer;position:relative;z-index:1;touch-action:none}
+#link{position:fixed;right:8px;bottom:calc(6px + env(safe-area-inset-bottom));width:12px;height:12px;border-radius:50%;background:#e5383b;z-index:2}
+#link.on{background:#3ddc68}
+@keyframes pulse{0%,100%{transform:scale(.88)}50%{transform:scale(1.02)}}
+.flake{position:fixed;top:-30px;color:#fff;pointer-events:none;animation:fall linear infinite;z-index:0}
+@keyframes fall{to{transform:translate(40px,110vh) rotate(360deg)}}
+.bulb{animation:twinkle 1s steps(2,jump-none) infinite}
+@keyframes twinkle{50%{opacity:.3}}
+@media (orientation:landscape){#grid{grid-template-columns:repeat(3,minmax(0,1fr));grid-template-rows:repeat(2,minmax(0,1fr))}}
+</style>
+</head>
+<body>
+<svg class="tinsel" viewBox="0 0 400 46" preserveAspectRatio="none"></svg>
+<main id="grid"></main>
+<button id="reset" aria-label="Reset buzzers">↻</button>
+<div id="link" title="green: phones linked"></div>
+<svg class="tinsel" viewBox="0 0 400 46" preserveAspectRatio="none"></svg>
+<script>
+const TAU = Math.PI * 2;
+// helpers: oscillators driven by accumulated phase (p in cycles)
+const sin = p => Math.sin(TAU * p);
+const saw = p => 2 * (p % 1) - 1;
+const sq  = p => (p % 1) < 0.5 ? 1 : -1;
+const noise = () => Math.random() * 2 - 1;
+const clamp = (x,a,b) => Math.max(a, Math.min(b, x));
+// piecewise-linear curve through [time,value] points
+const curve = (t, pts) => {
+  if (t <= pts[0][0]) return pts[0][1];
+  for (let i = 1; i < pts.length; i++) if (t <= pts[i][0]) {
+    const [a,x] = pts[i-1], [b,y] = pts[i];
+    return x + (y - x) * (t - a) / (b - a);
+  }
+  return pts[pts.length-1][1];
+};
+// resonant band-pass, used to give voices a "mouth"
+function bandpass(sr, q) {
+  let low = 0, band = 0;
+  return (x, f) => {
+    const k = 2 * Math.sin(Math.PI * Math.min(f, sr/6) / sr);
+    low += k * band;
+    const high = x - low - band / q;
+    band += k * high;
+    return band;
+  };
+}
+
+// each sound: name, emoji, colour, seconds, factory(sampleRate) -> (t, dt) => sample
+const SOUNDS = [
+ ["Air Horn","📣","#ff5d5d",1.1, sr => { let a=0,b=0,c=0; return (t,dt) => {
+   a+=466*dt; b+=587*dt; c+=698*dt;
+   const gate = (t<.14||(t>.19&&t<.33)||t>.38) ? 1 : 0;
+   return (saw(a)+saw(b)+saw(c))*gate; }; }],
+ ["Angry Duck","🦆","#ffd23f",.8, sr => { let p=0; const f1=bandpass(sr,5), f2=bandpass(sr,6); return (t,dt) => {
+   const u=t%.27; p+=curve(u,[[0,340],[.05,420],[.22,250]])*dt;
+   const x=saw(p)+.3*noise(), env=curve(u,[[0,0],[.015,1],[.16,.8],[.22,0]]);
+   return (f1(x,1100)+f2(x,2300))*env; }; }],
+ ["Screaming Goat","🐐","#f4a261",1.2, sr => { let p=0; const f1=bandpass(sr,5), f2=bandpass(sr,6); return (t,dt) => {
+   p+=curve(t,[[0,420],[.12,620],[.9,570],[1.2,400]])*(1+.07*sin(t*17))*dt;
+   const x=saw(p)+.35*noise();
+   return (f1(x,1000)+f2(x,2600))*(.7+.3*sin(t*17))*curve(t,[[0,0],[.04,1],[1,1],[1.2,0]]); }; }],
+ ["Raspberry","💨","#c99cff",1.1, sr => { let p=0, j=1; const f=bandpass(sr,1.5); return (t,dt) => {
+   const rate=curve(t,[[0,95],[.4,62],[.8,80],[1.1,38]]); const was=p%1; p+=rate*j*dt;
+   if (p%1<was) j=.65+Math.random()*.7;
+   const x=((p%1)<.3?1:-.4)+.5*noise();
+   return (f(x,420)+.4*x*((p%1)<.3))*curve(t,[[0,0],[.02,1],[.9,.8],[1.1,0]]); }; }],
+ ["Boing","🌀","#4de1ff",1.1, sr => { let p=0; return (t,dt) => {
+   p+=(130+260*t+170*Math.exp(-2.5*t)*sin(t*13))*dt;
+   return (sin(p)+.5*sin(p*2)+.3*sin(p*3))*Math.exp(-2.4*t); }; }],
+ ["Clown Horn","🤡","#ff8fd1",.8, sr => { let a=0,b=0; const f=bandpass(sr,2); return (t,dt) => {
+   const second=t>.36, f0=second?311:392; a+=f0*dt; b+=f0*1.012*dt;
+   const x=sq(a)+saw(b), env=second?curve(t,[[.36,0],[.38,1],[.72,1],[.8,0]]):curve(t,[[0,0],[.02,1],[.26,1],[.32,0]]);
+   return (f(x,1200)+.3*x)*env; }; }]
+];
+
+// Render to raw samples, then push the level up hard (normalise + soft clip)
+function render(i, sr) {
+  const [, , , secs, make] = SOUNDS[i];
+  const out = new Float32Array(Math.ceil(secs * sr));
+  const fn = make(sr), dt = 1 / sr;
+  let peak = 0;
+  for (let n = 0; n < out.length; n++) { out[n] = fn(n * dt, dt); peak = Math.max(peak, Math.abs(out[n])); }
+  const drive = 3.5, top = Math.tanh(drive);
+  for (let n = 0; n < out.length; n++) {
+    const fade = Math.min(1, (out.length - n) / (sr * .01));
+    out[n] = Math.tanh(drive * out[n] / peak) / top * .98 * fade;
+  }
+  return out;
+}
+
+const $ = id => document.getElementById(id);
+let ctx, source, wake;
+// lets iPhones (iOS 16.4+) play even with the silent switch on
+try { navigator.audioSession.type = "playback"; } catch (e) {}
+ctx = new (window.AudioContext || window.webkitAudioContext)({ latencyHint: "interactive" });
+
+// make all six sounds up front, so a tap has nothing to wait for
+const buffers = SOUNDS.map((s, i) => {
+  const data = render(i, ctx.sampleRate);
+  const buf = ctx.createBuffer(1, data.length, ctx.sampleRate);
+  buf.getChannelData(0).set(data);
+  return buf;
+});
+
+function unlock() { if (ctx.state !== "running") ctx.resume(); }
+async function stayAwake() {
+  try { if (!wake || wake.released) wake = await navigator.wakeLock.request("screen"); } catch (e) {}
+}
+function play(i) {
+  unlock();
+  if (source) { try { source.stop(); } catch (e) {} }
+  source = ctx.createBufferSource();
+  source.buffer = buffers[i];
+  source.connect(ctx.destination);
+  source.start();
+  if (navigator.vibrate) navigator.vibrate(60);
+}
+
+// one festive shape per sound: bauble, star, tree, present, bell, stocking
+const W = 'stroke="#fff" stroke-width="3" stroke-linejoin="round"';
+const SHAPES = [
+ {y:60, c:"#e5383b", art:`<rect x="40" y="3" width="20" height="14" rx="3" fill="#ffd23f"/><circle cx="50" cy="56" r="41" fill="#e5383b" ${W}/>`},
+ {y:55, c:"#ffc300", art:`<path d="M50 1L64 32L99 36L73 60L81 96L50 78L19 96L27 60L1 36L36 32Z" fill="#ffc300" ${W}/>`},
+ {y:62, c:"#2dc653", art:`<rect x="42" y="84" width="16" height="15" fill="#8d5524"/><path d="M50 1L78 34H66L89 60H75L98 87H2L25 60H11L34 34H22Z" fill="#1f9d46" ${W}/>`},
+ {y:62, c:"#b56cff", art:`<rect x="10" y="28" width="80" height="68" rx="6" fill="#9b4dca" ${W}/><path d="M44 28H56V96H44Z" fill="#ffd23f"/><path d="M50 28C20 30 18 0 36 6C45 9 50 20 50 28C50 20 55 9 64 6C82 0 80 30 50 28Z" fill="#ffd23f" ${W}/>`},
+ {y:55, c:"#4de1ff", art:`<circle cx="50" cy="89" r="10" fill="#ffd23f" ${W}/><path d="M50 4C24 4 22 30 20 56C18 72 6 74 5 86H95C94 74 82 72 80 56C78 30 76 4 50 4Z" fill="#17b8d8" ${W}/>`},
+ {y:50, c:"#ff5d8f", art:`<path d="M24 8H72V60C72 72 66 78 56 84L34 96C16 104 0 84 14 70L24 62Z" fill="#e63968" ${W}/><rect x="19" y="2" width="58" height="18" rx="9" fill="#fff"/>`}
+];
+
+SOUNDS.forEach(([name, emoji], i) => {
+  const s = SHAPES[i], b = document.createElement("button");
+  b.className = "pick";
+  b.setAttribute("aria-label", name);   // for screen readers only, not shown
+  b.style.setProperty("--c", s.c);
+  b.innerHTML = `<svg viewBox="0 0 100 100">${s.art}<text x="${i===5?47:50}" y="${s.y}" font-size="34" text-anchor="middle" dominant-baseline="central">${emoji}</text></svg>`;
+  b.firstChild.style.animationDelay = (-i * .2) + "s";
+  // fire on finger DOWN, not on release: that's the quickest a browser allows
+  b.addEventListener("pointerdown", e => { e.preventDefault(); b.classList.add("down"); buzz(i); });
+  ["pointerup","pointercancel","pointerleave"].forEach(n => b.addEventListener(n, () => b.classList.remove("down")));
+  b.addEventListener("keydown", e => { if ((e.key === " " || e.key === "Enter") && !e.repeat) { e.preventDefault(); buzz(i); } });
+  $("grid").appendChild(b);
+});
+
+// tinsel garlands with fairy lights
+document.querySelectorAll(".tinsel").forEach(svg => {
+  let out = "";
+  const sag = x => 10 + 20 * Math.abs(Math.sin(x / 100 * Math.PI));
+  for (let x = 0; x <= 400; x += 3) {
+    const y = sag(x), col = ["#1f9d46","#e8c547","#c62828","#e9eef5"][(x / 3 | 0) % 4];
+    out += `<path d="M${x-7} ${y-9}L${x+7} ${y+9}M${x+6} ${y-8}L${x-6} ${y+8}" stroke="${col}" stroke-width="2"/>`;
+  }
+  for (let x = 25, n = 0; x < 400; x += 50, n++)
+    out += `<circle class="bulb" style="animation-delay:${n%2 ? -.5 : 0}s" cx="${x}" cy="${sag(x)+9}" r="6" fill="${["#ff4040","#ffe066","#4de1ff","#7dff7a"][n%4]}"/>`;
+  svg.innerHTML = out;
+});
+// falling snow
+for (let n = 0; n < 28; n++) {
+  const f = document.createElement("div");
+  f.className = "flake"; f.textContent = "❄\uFE0E";
+  f.style.cssText = `left:${Math.random()*100}%;font-size:${10+Math.random()*18}px;opacity:${.35+Math.random()*.5};animation-duration:${6+Math.random()*9}s;animation-delay:${-Math.random()*15}s`;
+  document.body.appendChild(f);
+}
+
+/* ---- first press wins, across every phone ----
+   Each press goes to a free public message relay, which passes it to all phones
+   in the same order, so they all agree who was first. */
+const ROOM = "xmas-buzzer/a0d17283cac00aa3";   // change this to make your own private group
+const RELAY = "wss://broker.emqx.io:8084/mqtt";
+const ME = Math.random().toString(36).slice(2);
+let winner = null, sock = null, linked = false, pinger;
+
+function lock(msg) {
+  winner = msg;
+  $("grid").classList.add("locked");
+  $("grid").children[msg.i].classList.add("winner");
+}
+function unlockRound() {
+  winner = null;
+  $("grid").classList.remove("locked");
+  [...$("grid").children].forEach(b => b.classList.remove("winner"));
+  if (source) { try { source.stop(); } catch (e) {} }
+}
+function receive(m) {
+  if (m.t === "reset") unlockRound();
+  else if (m.t === "buzz" && !winner && SOUNDS[m.i]) { lock(m); if (m.id === ME) play(m.i); }
+  else if (m.t === "hello" && winner && m.id !== ME) send({ t: "state", win: winner });
+  else if (m.t === "state" && !winner && m.win && SOUNDS[m.win.i]) lock(m.win);
+}
+function send(m) { if (linked) publish(JSON.stringify(m)); else receive(m); }
+function buzz(i) { unlock(); if (!winner) send({ t: "buzz", i, id: ME }); }
+$("reset").addEventListener("click", () => send({ t: "reset" }));
+
+// a very small MQTT client, so there is nothing extra to download
+const enc = new TextEncoder(), dec = new TextDecoder();
+const str = s => { const b = enc.encode(s); return [b.length >> 8, b.length & 255, ...b]; };
+function packet(type, body) {
+  const len = []; let n = body.length;
+  do { let d = n % 128; n = Math.floor(n / 128); len.push(n ? d | 128 : d); } while (n);
+  sock.send(new Uint8Array([type, ...len, ...body]));
+}
+function publish(text) { packet(0x30, [...str(ROOM), ...enc.encode(text)]); }
+function setLinked(on) { linked = on; $("link").classList.toggle("on", on); }
+function connect() {
+  if (sock && sock.readyState <= 1) return;
+  let data = [];
+  let s;
+  // some previews and networks forbid the connection: carry on as a one-phone buzzer
+  try { s = sock = new WebSocket(RELAY, "mqtt"); } catch (e) { setLinked(false); return; }
+  s.binaryType = "arraybuffer";
+  s.onopen = () => packet(0x10, [...str("MQTT"), 4, 2, 0, 60, ...str("bz" + ME)]);
+  s.onmessage = e => {
+    data.push(...new Uint8Array(e.data));
+    for (;;) {
+      let len = 0, mult = 1, p = 1, d;
+      do { if (p >= data.length) return; d = data[p++]; len += (d & 127) * mult; mult *= 128; } while (d & 128);
+      if (data.length < p + len) return;
+      const type = data[0] >> 4, body = data.slice(p, p + len);
+      data = data.slice(p + len);
+      if (type === 2) packet(0x82, [0, 1, ...str(ROOM), 0]);          // connected: subscribe
+      else if (type === 9) { unlockRound(); setLinked(true); send({ t: "hello", id: ME }); }
+      else if (type === 3) {
+        const skip = 2 + (body[0] << 8 | body[1]);
+        try { receive(JSON.parse(dec.decode(new Uint8Array(body.slice(skip))))); } catch (err) {}
+      }
+    }
+  };
+  s.onclose = () => { if (s === sock) { setLinked(false); setTimeout(connect, 2000); } };
+  clearInterval(pinger);
+  pinger = setInterval(() => { if (linked && s.readyState === 1) packet(0xC0, []); }, 30000);
+}
+connect();
+document.addEventListener("visibilitychange", () => { if (!document.hidden) connect(); });
+
+// phones only allow sound after a touch has finished, so unlock here too
+["touchend","pointerup"].forEach(n => document.addEventListener(n, () => { unlock(); stayAwake(); }));
+document.addEventListener("contextmenu", e => e.preventDefault());
+document.addEventListener("visibilitychange", () => { if (!document.hidden) { unlock(); stayAwake(); } });
+</script>
+</body>
+</html>
